@@ -78,7 +78,6 @@ const COLORS = {
   record: '#ff5a4f',
 }
 const FONT = '500 14px Barlow, system-ui, sans-serif'
-const FONT_SMALL = '500 12px Barlow, system-ui, sans-serif'
 const FONT_BOLD = '600 17px Barlow, system-ui, sans-serif'
 const LABELS = 150
 const RULER = 26
@@ -86,9 +85,14 @@ const RULER = 26
 const STRIP = 24
 const WAVE = 56
 const GAP = 4
-/** Row heights while one fade is being edited: its own, and the least the others can shrink to. */
+/** The least height for a light's row. If they don't all fit, the rows scroll. */
+const ROW = 44
+/** The height of a row while its fade is being edited. */
 const TALL_ROW = 120
-const SHORT_ROW = 12
+const SCROLLBAR = 12
+/** How close to the edge a drag has to get before the rows scroll, and how far they go each frame. */
+const EDGE = 14
+const EDGE_STEP = 7
 const MAX_ZOOM = 1500
 /** How close the pointer has to be to grab something, in pixels. */
 const REACH = 8
@@ -97,6 +101,8 @@ const HANDLE_GAP = 9
 const SHORTEST_FLASH = 20
 const FADE_SPACING = 0.015
 const same = (x: number) => x
+
+type Point = Pick<PointerEvent, 'offsetX' | 'offsetY' | 'altKey'>
 
 type Hit =
   | { kind: 'flash'; flash: Flash; edge: 'start' | 'end' | null }
@@ -122,6 +128,10 @@ export class Timeline {
   private stale = true
   /** The handles of the fade being reshaped, and which one is held. */
   private reshaping: { handles: Handle[]; n: number } | null = null
+  /** How far down the rows are scrolled, in pixels. */
+  private down = 0
+  /** A drag that scrolls the rows when it reaches their top or bottom edge. `at` is null until the pointer moves. */
+  private edgeDrag: { move: (e: Point) => void; at: Point | null } | null = null
   /** The light whose row is taller, because its fade is being edited. It never changes during a drag. */
   private tall: number | null = null
   private holding = false
@@ -156,7 +166,13 @@ export class Timeline {
     this.model = model
     this.stale = this.overviewStale = true
     const { flashes, fades } = model.picked
-    if (!this.holding) this.tall = fades.length === 1 && flashes.length === 0 ? fades[0].light : null
+    if (!this.holding) {
+      const tall = fades.length === 1 && flashes.length === 0 ? fades[0].light : null
+      const changed = tall !== this.tall
+      this.tall = tall
+      if (tall !== null && changed) this.revealRow(tall)
+    }
+    this.scrollRows(0)
   }
 
   /** Show `seconds` of the song, starting at `from`. */
@@ -180,6 +196,7 @@ export class Timeline {
   }
 
   draw(position: number, playing: boolean, pass: LivePass | null) {
+    this.scrollAtEdge()
     if (playing && this.following) {
       const x = this.toX(position)
       if (x > LABELS + this.laneWidth * 0.92 || x < LABELS) {
@@ -211,21 +228,56 @@ export class Timeline {
   private get lanesTop() {
     return this.ruler + WAVE + GAP
   }
-  /** The top and height of a light's row, including the gap below it. */
-  private row(lane: number) {
+  private get rowsHeight() {
+    return Math.max(1, this.height - this.lanesTop)
+  }
+  /** Row heights, including the gap below: the one being edited, and the rest. */
+  private rowSizes() {
     const count = Math.max(1, this.model.lanes.length)
-    const space = this.height - this.lanesTop
-    const even = space / count
-    const tall = this.tall === null ? even : Math.max(even, Math.min(TALL_ROW, space - (count - 1) * SHORT_ROW))
-    const short = this.tall === null ? even : (space - tall) / Math.max(1, count - 1)
-    const extra = this.tall !== null && lane > this.tall ? tall - short : 0
-    return { top: this.lanesTop + lane * short + extra, height: lane === this.tall ? tall : short }
+    const even = Math.max(ROW, this.rowsHeight / count)
+    if (this.tall === null || even >= TALL_ROW) return { tall: even, other: even, total: even * count }
+    const other = Math.max(ROW, (this.rowsHeight - TALL_ROW) / Math.max(1, count - 1))
+    return { tall: TALL_ROW, other, total: TALL_ROW + other * (count - 1) }
+  }
+  /** Where a light's row is now, which can be above or below the part in view. */
+  private row(lane: number) {
+    const { tall, other } = this.rowSizes()
+    const extra = this.tall !== null && lane > this.tall ? tall - other : 0
+    return { top: this.lanesTop + lane * other + extra - this.down, height: lane === this.tall ? tall : other }
+  }
+  private get canScrollRows() {
+    return this.rowSizes().total > this.rowsHeight + 0.5
+  }
+  private scrollRows(by: number) {
+    const down = Math.max(0, Math.min(this.rowSizes().total - this.rowsHeight, this.down + by))
+    if (down === this.down) return false
+    this.down = down
+    this.stale = true
+    return true
+  }
+  private revealRow(lane: number) {
+    const { top, height } = this.row(lane)
+    if (top < this.lanesTop) this.scrollRows(top - this.lanesTop)
+    else if (top + height > this.height) this.scrollRows(Math.min(top + height - this.height, top - this.lanesTop))
+  }
+  private scrollAtEdge() {
+    if (!this.edgeDrag?.at) return
+    const { move, at } = this.edgeDrag
+    const by = at.offsetY > this.height - EDGE ? EDGE_STEP : at.offsetY < this.lanesTop + EDGE ? -EDGE_STEP : 0
+    if (by && this.scrollRows(by)) move(at)
+  }
+  private scrollThumb() {
+    const share = this.rowsHeight / this.rowSizes().total
+    return { top: this.lanesTop + this.down * share, height: this.rowsHeight * share - GAP }
   }
   /** The part of a row that shows brightness, from 0 at the bottom to full at the top. */
   private levels(lane: number) {
     const { top, height } = this.row(lane)
-    const margin = height < 40 ? 2 : 4
-    return { top: top + margin, height: Math.max(1, height - GAP - margin * 2) }
+    return { top: top + 4, height: height - GAP - 8 }
+  }
+
+  private overScrollbar(e: PointerEvent) {
+    return e.offsetX > this.width - SCROLLBAR && e.offsetY >= this.lanesTop && this.canScrollRows
   }
 
   private laneAt(y: number): number | null {
@@ -258,6 +310,7 @@ export class Timeline {
     this.height = this.canvas.clientHeight
     this.overviewWidth = this.overview.clientWidth
     this.overviewHeight = this.overview.clientHeight
+    this.scrollRows(0)
     this.stale = this.overviewStale = true
   }
 
@@ -266,7 +319,7 @@ export class Timeline {
   private listen() {
     const { signal } = this.abort
     const inWave = (e: PointerEvent) => e.offsetY >= this.ruler && e.offsetY < this.ruler + WAVE
-    let drag: ((e: PointerEvent) => void) | null = null
+    let drag: ((e: Point) => void) | null = null
     let release: (() => void) | null = null
 
     this.canvas.addEventListener(
@@ -274,6 +327,15 @@ export class Timeline {
       (e) => {
         if (e.button !== 0) return
         const lane = this.laneAt(e.offsetY)
+        if (this.overScrollbar(e)) {
+          this.canvas.setPointerCapture(e.pointerId)
+          let last = e.offsetY
+          drag = (m) => {
+            this.scrollRows(((m.offsetY - last) * this.rowSizes().total) / this.rowsHeight)
+            last = m.offsetY
+          }
+          return
+        }
         if (e.offsetX < LABELS) {
           const { end } = this.model.range
           if (lane !== null) {
@@ -309,6 +371,7 @@ export class Timeline {
             this.holding = true
             drag = gesture.drag
             release = gesture.release
+            if (gesture.changesRow) this.edgeDrag = { move: gesture.drag, at: null }
             return
           }
           // A click picks what's there, or moves the playhead if nothing is. A drag selects a stretch of time on one or more lights.
@@ -331,6 +394,7 @@ export class Timeline {
             }
             const first = Math.min(lane, other)
             const count = Math.abs(lane - other) + 1
+            this.edgeDrag = { move: drag!, at: m }
             this.events.select(
               ticks[0] === ticks[1]
                 ? null
@@ -350,7 +414,11 @@ export class Timeline {
     this.canvas.addEventListener(
       'pointermove',
       (e) => {
-        if (drag) return drag(e)
+        if (drag) {
+          if (this.edgeDrag) this.edgeDrag.at = e
+          return drag(e)
+        }
+        if (this.overScrollbar(e)) return void (this.canvas.style.cursor = 'default')
         const movable = this.model.liningUp && this.model.peaks && inWave(e)
         const onLabel = e.offsetX < LABELS
         const pointing = onLabel && this.laneAt(e.offsetY) !== null
@@ -375,6 +443,7 @@ export class Timeline {
           this.reshaping = this.moving = null
           this.stale = true
           this.holding = false
+          this.edgeDrag = null
           drag = release = null
         },
         { signal },
@@ -399,6 +468,8 @@ export class Timeline {
         e.preventDefault()
         if (e.ctrlKey || e.metaKey) {
           this.zoom(Math.exp(-e.deltaY * 0.006), Math.max(LABELS, e.offsetX))
+        } else if (e.offsetY >= this.lanesTop && this.canScrollRows && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+          this.scrollRows(e.deltaY)
         } else {
           const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
           this.following = false
@@ -571,12 +642,13 @@ export class Timeline {
     if (!show || !this.isPicked(hit)) return null
     const { picked } = this.model
     const from = { x: e.offsetX, y: e.offsetY }
-    const snap = (tick: number, m: PointerEvent) => (m.altKey ? tick : Math.round(tick / gridTicks) * gridTicks)
+    const snap = (tick: number, m: Point) => (m.altKey ? tick : Math.round(tick / gridTicks) * gridTicks)
     let moved = false
     let latest: Edited | null = null
     let label = ''
     let click = () => {}
-    let update: (m: PointerEvent) => Edited
+    let update: (m: Point) => Edited
+    let changesRow = false
 
     if (hit.kind === 'handle' || hit.kind === 'line') {
       const { fade } = hit
@@ -620,6 +692,7 @@ export class Timeline {
     } else {
       const item = hit.kind === 'flash' ? hit.flash : hit.fade
       const origin = hit.kind === 'flash' ? hit.flash.start : hit.fade.points[0].tick
+      changesRow = true
       label = countItems(picked) === 1 ? `moving a ${hit.kind}` : 'moving'
       click = () => {
         if (hit.kind === 'flash') this.pickFlash(hit.flash, false)
@@ -633,7 +706,8 @@ export class Timeline {
     }
 
     return {
-      drag: (m: PointerEvent) => {
+      changesRow,
+      drag: (m: Point) => {
         if (!moved && Math.hypot(m.offsetX - from.x, m.offsetY - from.y) < 4) return
         moved = true
         latest = update(m)
@@ -679,7 +753,15 @@ export class Timeline {
 
     g.fillStyle = COLORS.well
     g.fillRect(LABELS, this.ruler, this.laneWidth, WAVE)
-    lanes.forEach((_, i) => g.fillRect(LABELS, this.row(i).top, this.laneWidth, this.row(i).height - GAP))
+    const inRows = (paint: () => void) => {
+      g.save()
+      g.beginPath()
+      g.rect(0, this.lanesTop, width, this.rowsHeight)
+      g.clip()
+      paint()
+      g.restore()
+    }
+    inRows(() => lanes.forEach((_, i) => g.fillRect(LABELS, this.row(i).top, this.laneWidth, this.row(i).height - GAP)))
 
     const zero = this.toX(0)
     if (zero > LABELS) {
@@ -693,51 +775,53 @@ export class Timeline {
     this.drawRuler(from, to)
     this.drawMarkers()
     this.drawWave(from, to)
-    lanes.forEach((lane, i) => {
-      const { top, height } = this.levels(i)
-      const first = secToTick(from, tempoUs)
-      const last = secToTick(to, tempoUs)
-      // While recording, dim what was there before so the new pass stands out.
-      if (pass) g.globalAlpha = 0.45
-      this.drawLane(lane, top, height, first, last)
-      g.globalAlpha = 1
-      if (pass) {
-        const now = Math.max(0, secToTick(position, tempoUs))
-        this.drawLane(pass.lanes[i], top, height, first, Math.min(last, now))
+    inRows(() => {
+      lanes.forEach((lane, i) => {
+        const { top, height } = this.levels(i)
+        const first = secToTick(from, tempoUs)
+        const last = secToTick(to, tempoUs)
+        // While recording, dim what was there before so the new pass stands out.
+        if (pass) g.globalAlpha = 0.45
+        this.drawLane(lane, top, height, first, last)
+        g.globalAlpha = 1
+        if (pass) {
+          const now = Math.max(0, secToTick(position, tempoUs))
+          this.drawLane(pass.lanes[i], top, height, first, Math.min(last, now))
+        }
+      })
+
+      if (model.originalFades) this.drawOriginalFades(model.originalFades, secToTick(from, tempoUs), secToTick(to, tempoUs))
+      else if (!pass) this.drawPickedFades()
+      const { selection, original } = model
+      if (original) {
+        g.strokeStyle = '#ffffffb0'
+        g.lineWidth = 1
+        g.setLineDash([3, 3])
+        const first = secToTick(from, tempoUs)
+        const last = secToTick(to, tempoUs)
+        for (const f of original) {
+          if (f.end < first || f.start > last || (selection && !isSelected(f, selection))) continue
+          const left = this.toX(tickToSec(f.start, tempoUs))
+          const right = this.toX(tickToSec(f.end, tempoUs))
+          const row = this.row(f.light)
+          g.strokeRect(left, row.top + 1.5, Math.max(1, right - left), row.height - GAP - 3)
+        }
+        g.setLineDash([])
+      }
+      if (selection) {
+        const x1 = this.toX(tickToSec(selection.from, tempoUs))
+        const x2 = this.toX(tickToSec(selection.to, tempoUs))
+        for (const i of selection.lights) {
+          g.fillStyle = '#ffffff24'
+          g.fillRect(x1, this.row(i).top, x2 - x1, this.row(i).height - GAP)
+        }
+        const { top } = this.row(selection.lights[0])
+        const last = this.row(selection.lights.at(-1)!)
+        g.strokeStyle = '#fff'
+        g.lineWidth = 2
+        g.strokeRect(x1, top + 1, x2 - x1, last.top + last.height - top - GAP - 2)
       }
     })
-
-    if (model.originalFades) this.drawOriginalFades(model.originalFades, secToTick(from, tempoUs), secToTick(to, tempoUs))
-    else if (!pass) this.drawPickedFades()
-    const { selection, original } = model
-    if (original) {
-      g.strokeStyle = '#ffffffb0'
-      g.lineWidth = 1
-      g.setLineDash([3, 3])
-      const first = secToTick(from, tempoUs)
-      const last = secToTick(to, tempoUs)
-      for (const f of original) {
-        if (f.end < first || f.start > last || (selection && !isSelected(f, selection))) continue
-        const left = this.toX(tickToSec(f.start, tempoUs))
-        const right = this.toX(tickToSec(f.end, tempoUs))
-        const row = this.row(f.light)
-        g.strokeRect(left, row.top + 1.5, Math.max(1, right - left), row.height - GAP - 3)
-      }
-      g.setLineDash([])
-    }
-    if (selection) {
-      const x1 = this.toX(tickToSec(selection.from, tempoUs))
-      const x2 = this.toX(tickToSec(selection.to, tempoUs))
-      for (const i of selection.lights) {
-        g.fillStyle = '#ffffff24'
-        g.fillRect(x1, this.row(i).top, x2 - x1, this.row(i).height - GAP)
-      }
-      const { top } = this.row(selection.lights[0])
-      const last = this.row(selection.lights.at(-1)!)
-      g.strokeStyle = '#fff'
-      g.lineWidth = 2
-      g.strokeRect(x1, top + 1, x2 - x1, last.top + last.height - top - GAP - 2)
-    }
 
     if (zero >= LABELS) {
       g.fillStyle = COLORS.accent
@@ -756,29 +840,37 @@ export class Timeline {
     g.font = FONT
     g.fillStyle = model.liningUp ? COLORS.accent : COLORS.dim
     g.fillText(model.liningUp && model.peaks ? 'mp3 ↔ drag' : 'mp3', 0, this.ruler + WAVE / 2)
-    lights.forEach((light, i) => {
-      const { top, height } = this.row(i)
-      const middle = top + (height - GAP) / 2
-      const detail = height > 48
-      const small = height < 15
-      g.font = small ? FONT_SMALL : height < 22 ? FONT : FONT_BOLD
-      g.fillStyle = COLORS.text
-      const slider = light.in.cc !== null
-      const line = middle - (detail ? 10 : 0)
-      g.fillText(light.name, 0, line, LABELS - (slider ? 76 : 12))
-      if (slider) {
-        const value = this.model.sliderValue(i)
-        g.font = small ? FONT_SMALL : FONT
+    inRows(() => {
+      lights.forEach((light, i) => {
+        const { top, height } = this.row(i)
+        const middle = top + (height - GAP) / 2
+        const detail = height > 48
+        g.font = FONT_BOLD
+        g.fillStyle = COLORS.text
+        const slider = light.in.cc !== null
+        const line = middle - (detail ? 10 : 0)
+        g.fillText(light.name, 0, line, LABELS - (slider ? 76 : 12))
+        if (slider) {
+          const value = this.model.sliderValue(i)
+          g.font = FONT
+          g.fillStyle = COLORS.dim
+          g.textAlign = 'right'
+          g.fillText(value === null ? 'Unknown' : `${Math.round((value / 127) * 100)}%`, LABELS - 12, line)
+          g.textAlign = 'left'
+        }
+        if (!detail) return
+        g.font = FONT
         g.fillStyle = COLORS.dim
-        g.textAlign = 'right'
-        g.fillText(value === null ? 'Unknown' : `${Math.round((value / 127) * 100)}%`, LABELS - 12, line)
-        g.textAlign = 'left'
-      }
-      if (!detail) return
-      g.font = FONT
-      g.fillStyle = COLORS.dim
-      g.fillText(`Note ${light.out.note}, CC ${light.out.cc}`, 0, middle + 12, LABELS - 12)
+        g.fillText(`Note ${light.out.note}, CC ${light.out.cc}`, 0, middle + 12, LABELS - 12)
+      })
     })
+    if (this.canScrollRows) {
+      const thumb = this.scrollThumb()
+      g.fillStyle = '#ffffff80'
+      g.beginPath()
+      g.roundRect(width - 8, thumb.top, 6, thumb.height, 3)
+      g.fill()
+    }
   }
 
   private drawGrid(from: number, to: number) {
