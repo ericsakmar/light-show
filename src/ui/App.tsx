@@ -37,7 +37,7 @@ import {
 import { Timeline, type TimelineModel } from './timeline'
 import { TimingDialog } from './TimingDialog'
 
-const NOTE_LENGTHS: NoteLength[] = [1, 2, 4, 8, 16]
+const NOTE_LENGTHS: NoteLength[] = [4, 8, 16, 32]
 
 function nameLights(lights: LightSettings[], picked: number[]) {
   const names = picked.map((i) => lights[i].name)
