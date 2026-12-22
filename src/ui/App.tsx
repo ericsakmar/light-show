@@ -22,6 +22,7 @@ import { NumberField } from './NumberField'
 import { openFiles, sortFiles, type Track } from './openFiles'
 import { PickedPanel } from './PickedPanel'
 import { QuantizePanel, type QuantizeSettings } from './QuantizePanel'
+import { copyToSecondHalf, usesFirstHalf } from '../core/spread'
 import { SmoothPanel } from './SmoothPanel'
 import { Stage, type StageHandle } from './Stage'
 import {
@@ -67,6 +68,8 @@ export function App() {
   const [preview, setPreview] = useState<Edited | null>(null)
   /** True while the brightness slider is being moved, so the whole movement is one undo step. */
   const adjusting = useRef(false)
+  /** Offer to copy lights 1–4 to 5–8 after opening a show made for four lights. */
+  const [offerCopy, setOfferCopy] = useState(restored?.fewerLights ?? false)
   const [clip, setClip] = useState<Clip | null>(null)
   /** Set while the quantize panel is open. */
   const [quantizing, setQuantizing] = useState<QuantizeSettings | null>(null)
@@ -384,6 +387,7 @@ export function App() {
         setUnsaved(false)
         setHistory(NO_HISTORY)
         select(null)
+        setOfferCopy(true)
       }
       if (!opened.track) setLiningUp(false)
       pendingView.current = { from, seconds: 16 }
@@ -400,12 +404,20 @@ export function App() {
     player.seek(0)
     setShow(null)
     setTrack(null)
+    setOfferCopy(false)
     setLiningUp(false)
     setUnsaved(false)
     setHistory(NO_HISTORY)
     select(null)
     setMessage('')
     storeAutosave(null)
+  }
+
+  function copyLights() {
+    if (!show) return
+    change(copyToSecondHalf(show), 'copying lights')
+    select(null)
+    setMessage('Lights 5–8 now do the same as 1–4. You can change them separately.')
   }
 
   function saveMidi() {
@@ -859,6 +871,18 @@ export function App() {
                 <button onClick={() => view(range.start, 6)}>See the start</button>
                 <button onClick={() => view(Math.max(range.start, track.music.end - show.mp3Offset - 12), 6)}>
                   See the end
+                </button>
+              </div>
+            </div>
+          )}
+
+          {offerCopy && !busy && !liningUp && usesFirstHalf(show) && (
+            <div className="group line-up">
+              <span>This show only uses lights 1–4.</span>
+              <div className="group end">
+                <button onClick={() => setOfferCopy(false)}>Leave 5–8 off</button>
+                <button className="primary" onClick={copyLights}>
+                  Copy 1–4 to 5–8
                 </button>
               </div>
             </div>

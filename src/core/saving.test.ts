@@ -102,9 +102,9 @@ describe('light settings', () => {
     expect(checkLights(change(0, { cc: 123 }))).toHaveLength(1)
   })
   it('notices leftover events that would collide', () => {
-    const extra: Show = { ...show, other: [{ tick: 0, track: 1, bytes: [0x90, 72, 127] }] }
+    const extra: Show = { ...show, other: [{ tick: 0, track: 1, bytes: [0x90, 40, 127] }] }
     expect(countClashes(extra, extra.lights)).toBe(0)
-    expect(countClashes(extra, change(0, { note: 72 }))).toBe(1)
+    expect(countClashes(extra, change(0, { note: 40 }))).toBe(1)
   })
 })
 

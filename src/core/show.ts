@@ -57,16 +57,21 @@ export interface Show {
 
 const light = (n: number, note: number, cc: number): LightSettings => ({
   name: `Light ${n}`,
-  stageSpots: [n, n + 4],
+  stageSpots: [n],
   out: { channel: 1, note, cc },
   in: { note: null, cc: null },
 })
 
+/** The new rig's numbers for lights 5 to 8 aren't known yet. These carry on from the first four. */
 export const DEFAULT_LIGHTS: LightSettings[] = [
   light(1, 60, 16),
   light(2, 62, 17),
   light(3, 64, 18),
   light(4, 65, 19),
+  light(5, 67, 20),
+  light(6, 69, 21),
+  light(7, 71, 22),
+  light(8, 72, 23),
 ]
 
 const TIME_SIGNATURE_4_4 = [0xff, 0x58, 4, 4, 2, 24, 8]

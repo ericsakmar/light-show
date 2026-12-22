@@ -24,9 +24,14 @@ export function storeLights(lights: LightSettings[]) {
 }
 
 /** The autosave is only a safety net. The browser may clear it, so project files are the real copy. */
-export function loadAutosave(): { show: Show; unsaved: boolean } | null {
+export function loadAutosave(): { show: Show; unsaved: boolean; fewerLights: boolean } | null {
   try {
-    return { show: readProject(localStorage.getItem(SHOW)!), unsaved: localStorage.getItem(UNSAVED) === 'yes' }
+    const text = localStorage.getItem(SHOW)!
+    return {
+      show: readProject(text),
+      unsaved: localStorage.getItem(UNSAVED) === 'yes',
+      fewerLights: JSON.parse(text).show.lights.length < DEFAULT_LIGHTS.length,
+    }
   } catch {
     return null
   }

@@ -24,7 +24,7 @@ describe('editing flashes', () => {
     expect(times(moved.show)).toEqual([[0, 0, 100], [1, 250, 350], [2, 250, 350]])
     expect(moved.items.flashes.every((f) => moved.show.flashes.includes(f))).toBe(true)
     expect(times(moveItems(show, items, -900, -5).show)).toEqual([[0, 0, 100], [1, 0, 100]])
-    expect(times(moveItems(show, items, 0, 9).show)).toEqual([[0, 0, 100], [2, 200, 300], [3, 200, 300]])
+    expect(times(moveItems(show, items, 0, 9).show)).toEqual([[0, 0, 100], [6, 200, 300], [7, 200, 300]])
   })
   it('shortens a flash that another lands on', () => {
     expect(times(moveItems(show, only(show.flashes[1]), -150, 0).show)).toEqual([[0, 0, 50], [0, 50, 150], [1, 200, 300]])

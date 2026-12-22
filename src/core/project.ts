@@ -1,4 +1,4 @@
-import { checkLights } from './lightSettings'
+import { checkLights, fillLights } from './lightSettings'
 import type { FadePoint, LightSettings, Show } from './show'
 
 const APP = 'light-show-editor'
@@ -105,5 +105,5 @@ export function readLights(value: unknown): LightSettings[] {
     }
   })
   must(lights.length > 0 && checkLights(lights).length === 0)
-  return lights
+  return fillLights(lights)
 }

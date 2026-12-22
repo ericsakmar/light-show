@@ -1,12 +1,14 @@
 import { useImperativeHandle, useRef, type Ref } from 'react'
+import { STAGE_SPOTS } from '../core/lightSettings'
 import type { LightSettings } from '../core/show'
 
-const STANDS = [430, 1170]
-const SPOTS_PER_STAND = 4
+const SPACING = 168
+/** The stands hold up one long bar, and sit between lights. */
+const STANDS = [800 - 2 * SPACING, 800 + 2 * SPACING]
 const VIEW = { x: 100, y: 258, width: 1400, height: 330 }
-const SPOTS = Array.from({ length: STANDS.length * SPOTS_PER_STAND }, (_, i) => ({
+const SPOTS = Array.from({ length: STAGE_SPOTS }, (_, i) => ({
   number: i + 1,
-  x: STANDS[Math.floor(i / SPOTS_PER_STAND)] + ((i % SPOTS_PER_STAND) - 1.5) * 164,
+  x: 800 + (i - (STAGE_SPOTS - 1) / 2) * SPACING,
 }))
 const percent = (x: number) => `${((x - VIEW.x) / VIEW.width) * 100}%`
 
@@ -59,9 +61,11 @@ export function Stage({ lights, ref }: { lights: LightSettings[]; ref: Ref<Stage
               />
               <rect x={x - 5} y="282" width="10" height="214" fill="url(#metal)" />
               <rect x={x - 9} y="418" width="18" height="24" rx="3" fill="#777b84" />
-              <rect x={x - 310} y="276" width="620" height="12" rx="6" fill="#7b7f88" />
-              <rect x={x - 13} y="269" width="26" height="26" rx="4" fill="#92969f" />
             </g>
+          ))}
+          <rect x="140" y="276" width="1320" height="12" rx="6" fill="#7b7f88" />
+          {STANDS.map((x) => (
+            <rect key={x} x={x - 13} y="269" width="26" height="26" rx="4" fill="#92969f" />
           ))}
           {SPOTS.map(({ x, number }) => (
             <g key={number}>

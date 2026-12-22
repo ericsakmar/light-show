@@ -138,7 +138,7 @@ header .file {
 .stage-labels {
   position: relative;
   /* Wide enough to see well, but never so tall that it crowds out the timeline. */
-  width: min(1100px, 100vw - 56px, 105vh);
+  width: min(1100px, 100vw - 56px, 84vh);
   margin: 0 auto;
 }
 .rig {
@@ -160,6 +160,7 @@ header .file {
 }
 .stage-labels div {
   position: absolute;
+  width: 12%;
   transform: translateX(-50%);
   text-align: center;
   line-height: 1.25;
@@ -170,6 +171,8 @@ header .file {
   display: block;
 }
 .stage-labels span {
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--dim);
   font-size: 14px;
 }
@@ -277,6 +280,7 @@ header .file {
 .note {
   display: block;
 }
+/* Uses the same bar as lining up. */
 .line-up {
   padding: 8px 12px;
   border-radius: 10px;
@@ -300,7 +304,7 @@ header .file {
 }
 .timeline {
   flex: 1;
-  min-height: 190px;
+  min-height: 206px;
 }
 .status {
   display: flex;
@@ -443,4 +447,23 @@ td input.spots {
 }
 .strength span:last-child {
   min-width: 5ch;
+}
+
+/* Short windows give up some of the stage, so that all the lights stay in view below it. */
+@media (max-height: 760px) {
+  header {
+    min-height: 52px;
+    padding-block: 6px;
+  }
+  .rig,
+  .stage-labels {
+    width: min(100vw - 56px, 64vh);
+  }
+  .editor {
+    gap: 8px;
+    padding-block: 8px;
+  }
+  .overview {
+    height: 44px;
+  }
 }

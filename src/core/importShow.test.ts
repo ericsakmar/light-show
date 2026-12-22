@@ -57,10 +57,10 @@ describe('importShow', () => {
 
   it('keeps notes that match no light, and notes that never end', () => {
     const { show, unmatchedNotes } = load(
-      midi([[[0, 0x90, 72, 127], [10, 0x80, 72, 0], [0, 0x91, 60, 127], [0, 0x90, 60, 90]]]),
+      midi([[[0, 0x90, 40, 127], [10, 0x80, 40, 0], [0, 0x91, 60, 127], [0, 0x90, 60, 90]]]),
     )
     expect(show.flashes).toEqual([])
-    expect(unmatchedNotes).toBe(2) // Note 72, and note 60 on a channel no light uses.
+    expect(unmatchedNotes).toBe(2) // Note 40, and note 60 on a channel no light uses.
     expect(show.other).toHaveLength(4)
   })
 

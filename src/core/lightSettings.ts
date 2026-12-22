@@ -1,4 +1,4 @@
-import type { LightSettings, Show } from './show'
+import { DEFAULT_LIGHTS, type LightSettings, type Show } from './show'
 
 export const STAGE_SPOTS = 8
 /** Controls 120–127 are reserved for commands such as "all notes off". */
@@ -34,6 +34,35 @@ export function checkLights(lights: LightSettings[]): string[] {
     }
   })
   return problems
+}
+
+/** Adds the missing lights to settings from when there were four, each shown in two places. */
+export function fillLights(lights: LightSettings[]): LightSettings[] {
+  if (lights.length >= DEFAULT_LIGHTS.length) return lights
+  const all = lights.map((l) => ({ ...l, stageSpots: l.stageSpots.slice(0, 1) }))
+  // Each new light takes over the second place of the light it used to copy.
+  const wanted = lights.map((l) => l.stageSpots[1])
+  const taken = new Set([...all.flatMap((l) => l.stageSpots), ...wanted])
+  const spare = Array.from({ length: STAGE_SPOTS }, (_, i) => i + 1).filter((n) => !taken.has(n))
+  const { channel } = lights[lights.length - 1].out
+  const free = (from: number, max: number, used: (l: LightSettings) => number) => {
+    let n = from
+    while (all.some((l) => l.out.channel === channel && used(l) === n)) n = n === max ? 0 : n + 1
+    return n
+  }
+  for (const next of DEFAULT_LIGHTS.slice(lights.length)) {
+    const spot = wanted[all.length - lights.length] ?? spare.shift()
+    all.push({
+      ...next,
+      stageSpots: spot === undefined ? [] : [spot],
+      out: {
+        channel,
+        note: free(next.out.note, 127, (l) => l.out.note),
+        cc: free(next.out.cc, MAX_CC, (l) => l.out.cc),
+      },
+    })
+  }
+  return all
 }
 
 /**
