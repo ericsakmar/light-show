@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+
+# Private: the band's work and the user's own files. Never commit these.
+light-show-editor-handoff/
+*.mid
+*.midi
+*.mp3
+*.wav
+*.m4a
+*.lightshow.json
