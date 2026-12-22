@@ -85,7 +85,7 @@ export function importShow(data: Uint8Array, name: string, lights: LightSettings
   )
 
   return {
-    show: { name, tempoUs: tempoUs ?? 500_000, mp3Name: null, mp3Offset: 0, lights, flashes, fades, other, endTick },
+    show: { name, tempoUs: tempoUs ?? 500_000, mp3Name: null, mp3Offset: 0, lights, flashes, fades, markers: [], other, endTick },
     unmatchedNotes,
   }
 }

@@ -12,7 +12,7 @@ import { writeProject } from '../core/project'
 import { quantize } from '../core/quantize'
 import { smoothFades } from '../core/smooth'
 import { addPass, Recorder } from '../core/recorder'
-import { bpmToUs, PPQ, renameShow, secToTick, tickToSec, usToBpm, type LightSettings, type Show } from '../core/show'
+import { bpmToUs, PPQ, renameShow, secToTick, tickToSec, usToBpm, type LightSettings, type Marker, type Show } from '../core/show'
 import { TapTempo } from '../core/tapTempo'
 import { MidiInput } from '../midi/midiInput'
 import { LightsDialog } from './LightsDialog'
@@ -23,6 +23,8 @@ import { openFiles, sortFiles, type Track } from './openFiles'
 import { PickedPanel } from './PickedPanel'
 import { QuantizePanel, type QuantizeSettings } from './QuantizePanel'
 import { copyToSecondHalf, usesFirstHalf } from '../core/spread'
+import { addMarker, changeMarker, deleteMarker, nearestBeat, sectionOf } from '../core/markers'
+import { MarkerPanel } from './MarkerPanel'
 import { SmoothPanel } from './SmoothPanel'
 import { Stage, type StageHandle } from './Stage'
 import {
@@ -64,9 +66,12 @@ export function App() {
   const recorder = useRef<Recorder>(null)
   /** Flashes and fades picked by clicking. A selected stretch of time is separate. */
   const [picked, setPicked] = useState<Items>(NOTHING)
+  /** The marker being named or changed. */
+  const [marker, setMarker] = useState<Marker | null>(null)
+  const [naming, setNaming] = useState(false)
   /** An edit that's still being dragged. */
   const [preview, setPreview] = useState<Edited | null>(null)
-  /** True while the brightness slider is being moved, so the whole movement is one undo step. */
+  /** True while a brightness slider is moving or a name is being typed, so that it's all one undo step. */
   const adjusting = useRef(false)
   /** Offer to copy lights 1–4 to 5–8 after opening a show made for four lights. */
   const [offerCopy, setOfferCopy] = useState(restored?.fewerLights ?? false)
@@ -144,6 +149,7 @@ export function App() {
     gridTicks,
     liningUp,
     selection,
+    marker,
     original: quantized && show ? show.flashes : null,
     originalFades: smoothed && smoothAmount > 0 ? smoothed.fades : null,
     sliderValue: live.sliderValue,
@@ -241,11 +247,13 @@ export function App() {
   const select = (next: Selection | null) => {
     setSelection(next)
     setPicked(NOTHING)
+    setMarker(null)
     adjusting.current = false
   }
   const pick = (items: Items) => {
     setSelection(null)
     setPicked(items)
+    setMarker(null)
     adjusting.current = false
   }
 
@@ -276,7 +284,70 @@ export function App() {
   function change(next: Show, label: string) {
     if (!show) return
     setHistory((h) => remember(h, show, label))
-    edit((s) => ({ ...s, flashes: next.flashes, fades: next.fades, endTick: next.endTick }))
+    edit((s) => ({ ...s, flashes: next.flashes, fades: next.fades, markers: next.markers, endTick: next.endTick }))
+  }
+
+  // ---------- markers ----------
+
+  function pickMarker(next: Marker) {
+    if (!show || recorder.current) return
+    seek(tickToSec(next.tick, show.tempoUs))
+    if (previewing) return
+    select(null)
+    setNaming(false)
+    setMarker(next)
+  }
+
+  function markHere() {
+    if (!show || recorder.current || previewing) return
+    const added = addMarker(show, nearestBeat(secToTick(player.position(), show.tempoUs)))
+    if (added.isNew) change(added.show, 'adding a marker')
+    select(null)
+    setMarker(added.marker)
+    setNaming(true)
+    // Its first name is part of adding it.
+    adjusting.current = added.isNew
+  }
+
+  function renameMarker(name: string) {
+    const renamed = show && marker && changeMarker(show, marker, { name })
+    if (!renamed) return
+    if (adjusting.current) edit((s) => ({ ...s, markers: renamed.show.markers }))
+    else change(renamed.show, 'renaming a marker')
+    adjusting.current = true
+    setMarker(renamed.marker)
+  }
+
+  function moveMarker(old: Marker, tick: number) {
+    if (!show || tick === old.tick) return
+    const moved = changeMarker(show, old, { tick })
+    if (!moved) return setMessage('There’s already a marker there.')
+    change(moved.show, 'moving a marker')
+    select(null)
+    setNaming(false)
+    setMarker(moved.marker)
+  }
+
+  function removeMarker() {
+    if (!show || !marker) return
+    change(deleteMarker(show, marker), 'deleting a marker')
+    select(null)
+    setMessage(`Deleted the marker${marker.name ? ` “${marker.name}”` : ''}. The lights there haven’t changed.`)
+  }
+
+  function selectSection(from: Marker) {
+    if (show) select(sectionOf(show, from, Math.ceil(secToTick(range.end, show.tempoUs))))
+  }
+
+  function jump(direction: 1 | -1) {
+    if (!show) return
+    const position = player.position()
+    // Like a music player: while playing, going back returns to the start of this section first.
+    const back = position - (player.playing ? 1 : 0.01)
+    const at = (m: Marker) => tickToSec(m.tick, show.tempoUs)
+    const next = direction > 0 ? show.markers.find((m) => at(m) > position + 0.01) : show.markers.findLast((m) => at(m) < back)
+    if (next) seek(at(next))
+    else if (direction < 0) seek(range.start)
   }
 
   function clear(what: 'flashes' | 'fades' | 'everything') {
@@ -296,7 +367,7 @@ export function App() {
     if (isEmpty(copied)) return setMessage('There’s nothing to copy there.')
     setClip(copied)
     select(null)
-    setMessage('Copied. Click the waveform where it should go, then paste.')
+    setMessage('Copied. Click a marker or the waveform where it should go, then paste.')
   }
 
   function place(from: Clip, at: number, label: string) {
@@ -309,8 +380,10 @@ export function App() {
 
   function pasteClip() {
     if (!show || !clip) return
-    const beat = Math.max(0, Math.round(secToTick(player.position(), show.tempoUs) / gridTicks))
-    place(clip, Math.round(beat * gridTicks), 'pasting')
+    const tick = secToTick(player.position(), show.tempoUs)
+    // A marker might not be on the grid in use, such as triplets, so it comes first.
+    const at = show.markers.find((m) => Math.abs(m.tick - tick) < 5)?.tick
+    place(clip, at ?? Math.round(Math.max(0, Math.round(tick / gridTicks)) * gridTicks), 'pasting')
   }
 
   function repeat() {
@@ -491,6 +564,12 @@ export function App() {
     pick,
     commit,
     deletePicked,
+    pickMarker,
+    moveMarker,
+    removeMarker,
+    selectSection,
+    markHere,
+    jump,
   }
   const latest = useRef(actions)
   latest.current = actions
@@ -533,12 +612,19 @@ export function App() {
   useEffect(() => {
     if (!hasShow || !canvas.current || !overview.current) return
     const t = new Timeline(canvas.current, overview.current, model, {
-      seek,
+      seek: (sec) => {
+        seek(sec)
+        // Moving on from a marker lets go of it, so Delete can't remove one that's out of sight.
+        setMarker(null)
+      },
       offset: setOffset,
       select: (s) => !recorder.current && latest.current.select(s),
       pick: (items) => latest.current.pick(items),
       preview: setPreview,
       commit: (edited, label) => latest.current.commit(edited, label),
+      pickMarker: (m) => latest.current.pickMarker(m),
+      moveMarker: (m, tick) => latest.current.moveMarker(m, tick),
+      selectSection: (m) => latest.current.selectSection(m),
     })
     timeline.current = t
     return () => {
@@ -616,6 +702,7 @@ export function App() {
       const remove = () => {
         if (busy) return
         latest.current.deletePicked()
+        latest.current.removeMarker()
         latest.current.clear('everything')
       }
       const actions: Record<string, () => void> = {
@@ -628,8 +715,9 @@ export function App() {
         Backspace: remove,
         Home: () => move(range.start),
         End: () => move(range.end),
-        ArrowLeft: () => move(player.position() - beat),
-        ArrowRight: () => move(player.position() + beat),
+        m: () => latest.current.markHere(),
+        ArrowLeft: () => (e.shiftKey ? latest.current.jump(-1) : move(player.position() - beat)),
+        ArrowRight: () => (e.shiftKey ? latest.current.jump(1) : move(player.position() + beat)),
         '=': () => timeline.current?.zoom(1.5),
         '+': () => timeline.current?.zoom(1.5),
         '-': () => timeline.current?.zoom(1 / 1.5),
@@ -889,7 +977,12 @@ export function App() {
           )}
 
           <canvas ref={overview} className="overview" aria-label="Whole song" />
-          <canvas ref={canvas} className="timeline" aria-label="Timeline" />
+          <div className="timeline-area">
+            <canvas ref={canvas} className="timeline" aria-label="Timeline" />
+            <button className="add-marker" title="Mark this place in the song (M)" disabled={busy} onClick={markHere}>
+              + Marker
+            </button>
+          </div>
           <div className="status">
             {quantizing && quantized ? (
               <QuantizePanel
@@ -922,6 +1015,18 @@ export function App() {
                     <button onClick={() => clear('fades')}>Clear fades</button>
                     <button onClick={() => clear('flashes')}>Clear flashes</button>
                   </>
+                ) : marker ? (
+                  <MarkerPanel
+                    marker={marker}
+                    naming={naming}
+                    onRename={renameMarker}
+                    onDoneNaming={() => {
+                      setNaming(false)
+                      adjusting.current = false
+                    }}
+                    onSelect={() => selectSection(marker)}
+                    onDelete={removeMarker}
+                  />
                 ) : countItems(picked) > 0 ? (
                   <PickedPanel
                     items={preview?.items ?? picked}

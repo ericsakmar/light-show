@@ -10,9 +10,10 @@ import {
   type Edited,
   type Items,
 } from '../core/edit'
+import { nearestBeat } from '../core/markers'
 import { formatTime } from '../core/format'
 import { fadeLevel, lastAtOrBefore, type Lane } from '../core/lanes'
-import { PPQ, secToTick, tickToSec, type Fade, type Flash, type LightSettings, type Show } from '../core/show'
+import { PPQ, secToTick, tickToSec, type Fade, type Flash, type LightSettings, type Marker, type Show } from '../core/show'
 import { addHandle, handlesOf, moveHandle, stretchFade, type Handle } from '../core/shape'
 import type { Peaks } from '../core/waveform'
 
@@ -33,6 +34,7 @@ export interface TimelineModel {
   gridTicks: number
   liningUp: boolean
   selection: Selection | null
+  marker: Marker | null
   /** While quantizing, the flashes as they were played. */
   original: Flash[] | null
   /** While smoothing, the fades as they were played. */
@@ -54,6 +56,9 @@ export interface TimelineEvents {
   /** Show an edit while it's being dragged, or null to drop it. */
   preview(edited: Edited | null): void
   commit(edited: Edited, label: string): void
+  pickMarker(marker: Marker): void
+  moveMarker(marker: Marker, tick: number): void
+  selectSection(marker: Marker): void
 }
 
 const COLORS = {
@@ -67,6 +72,7 @@ const COLORS = {
   wave: '#9aa3b2',
   lit: '#ffc46b',
   unlit: '#5a4a30',
+  marker: '#3f434b',
   held: '#94703a',
   accent: '#63b5a7',
   record: '#ff5a4f',
@@ -76,6 +82,8 @@ const FONT_SMALL = '500 12px Barlow, system-ui, sans-serif'
 const FONT_BOLD = '600 17px Barlow, system-ui, sans-serif'
 const LABELS = 150
 const RULER = 26
+/** Above the ruler, once there are markers. */
+const STRIP = 24
 const WAVE = 56
 const GAP = 4
 /** Row heights while one fade is being edited: its own, and the least the others can shrink to. */
@@ -117,6 +125,8 @@ export class Timeline {
   /** The light whose row is taller, because its fade is being edited. It never changes during a drag. */
   private tall: number | null = null
   private holding = false
+  /** A marker being dragged, and where to. */
+  private moving: { marker: Marker; tick: number } | null = null
   private handleCache = new WeakMap<Fade, Handle[]>()
   private abort = new AbortController()
   private observer: ResizeObserver
@@ -194,8 +204,12 @@ export class Timeline {
   }
   private toX = (sec: number) => LABELS + (sec - this.left) * this.zoomLevel
   private toSec = (x: number) => this.left + (x - LABELS) / this.zoomLevel
+  /** The bottom of the ruler. */
+  private get ruler() {
+    return RULER + (this.model.show?.markers.length ? STRIP : 0)
+  }
   private get lanesTop() {
-    return RULER + WAVE + GAP
+    return this.ruler + WAVE + GAP
   }
   /** The top and height of a light's row, including the gap below it. */
   private row(lane: number) {
@@ -251,7 +265,7 @@ export class Timeline {
 
   private listen() {
     const { signal } = this.abort
-    const inWave = (e: PointerEvent) => e.offsetY >= RULER && e.offsetY < RULER + WAVE
+    const inWave = (e: PointerEvent) => e.offsetY >= this.ruler && e.offsetY < this.ruler + WAVE
     let drag: ((e: PointerEvent) => void) | null = null
     let release: (() => void) | null = null
 
@@ -271,6 +285,19 @@ export class Timeline {
         if (this.model.liningUp && this.model.peaks && inWave(e)) {
           const from = { x: e.offsetX, offset: this.model.mp3Offset }
           drag = (m) => this.events.offset(from.offset - (m.offsetX - from.x) / this.zoomLevel)
+        } else if (this.markerAt(e.offsetX, e.offsetY)) {
+          const marker = this.markerAt(e.offsetX, e.offsetY)!
+          const from = e.offsetX
+          drag = (m) => {
+            if (!this.model.editable || (!this.moving && Math.abs(m.offsetX - from) < 5)) return
+            const tick = marker.tick + this.toTick(m.offsetX) - this.toTick(from)
+            this.moving = { marker, tick: m.altKey ? Math.max(0, Math.round(tick)) : nearestBeat(tick) }
+            this.stale = true
+          }
+          release = () => {
+            if (this.moving) this.events.moveMarker(marker, this.moving.tick)
+            else this.events.pickMarker(marker)
+          }
         } else if (lane === null) {
           drag = (m) => this.seekTo(this.toSec(this.withinLanes(m.offsetX)))
           drag(e)
@@ -333,7 +360,9 @@ export class Timeline {
             ? 'default'
             : movable
               ? 'ew-resize'
-              : this.cursorAt(e.offsetX, e.offsetY)
+              : this.markerAt(e.offsetX, e.offsetY)
+                ? 'pointer'
+                : this.cursorAt(e.offsetX, e.offsetY)
       },
       { signal },
     )
@@ -343,7 +372,8 @@ export class Timeline {
         () => {
           if (type === 'pointerup') release?.()
           else if (this.model.editable) this.events.preview(null)
-          this.reshaping = null
+          this.reshaping = this.moving = null
+          this.stale = true
           this.holding = false
           drag = release = null
         },
@@ -354,6 +384,8 @@ export class Timeline {
       'dblclick',
       (e) => {
         const { show, editable, gridTicks } = this.model
+        const marker = this.markerAt(e.offsetX, e.offsetY)
+        if (marker && editable) return this.events.selectSection(marker)
         const lane = this.laneAt(e.offsetY)
         if (!show || !editable || lane === null || e.offsetX < LABELS || this.hit(e.offsetX, e.offsetY, lane)) return
         const added = addFlash(show, lane, this.toTick(e.offsetX), gridTicks)
@@ -380,7 +412,13 @@ export class Timeline {
     const jump = (e: PointerEvent) => {
       const { start, end } = this.model.range
       const share = Math.max(0, Math.min(1, e.offsetX / this.overviewWidth))
-      const sec = start + share * (end - start)
+      let sec = start + share * (end - start)
+      // Clicking right by a marker goes exactly to it.
+      const near = e.type === 'pointerdown' && this.model.show?.markers.find((m) => {
+        const away = tickToSec(m.tick, this.model.tempoUs) - sec
+        return Math.abs(away / (end - start)) * this.overviewWidth < 6
+      })
+      if (near) sec = tickToSec(near.tick, this.model.tempoUs)
       this.scrollTo(sec - this.laneWidth / this.zoomLevel / 2)
       this.seekTo(sec)
     }
@@ -402,6 +440,53 @@ export class Timeline {
 
   private toTick = (x: number) => secToTick(this.toSec(x), this.model.tempoUs)
   private tickX = (tick: number) => this.toX(tickToSec(tick, this.model.tempoUs))
+
+  // ---------- markers ----------
+
+  /** The markers in order, with the one being dragged where it is now. */
+  private markers(): Marker[] {
+    const markers = this.model.show?.markers ?? []
+    const { moving } = this
+    if (!moving) return markers
+    return markers
+      .map((m) => (m === moving.marker ? { ...m, tick: moving.tick } : m))
+      .sort((a, b) => a.tick - b.tick)
+  }
+
+  /** Each marker's section fills the strip up to the next one. */
+  private markerAt(x: number, y: number): Marker | null {
+    if (x < LABELS || y >= this.ruler - RULER) return null
+    return this.model.show?.markers.findLast((m) => this.tickX(m.tick) <= x) ?? null
+  }
+
+  private drawMarkers() {
+    const { g } = this
+    const markers = this.markers()
+    const picked = this.moving?.marker ?? this.model.marker
+    g.font = FONT
+    markers.forEach((marker, i) => {
+      const start = this.tickX(marker.tick)
+      const end = i + 1 < markers.length ? this.tickX(markers[i + 1].tick) : this.toX(this.model.range.end)
+      if (end <= LABELS || start > this.width) return
+      if (start >= LABELS) {
+        g.fillStyle = '#ffffff66'
+        g.fillRect(Math.round(start), 0, 1, this.height)
+      }
+      // The name stays in view while any of its section is.
+      const left = Math.max(LABELS, start)
+      const width = Math.max(3, end - left - 2)
+      const isPicked = picked !== null && (marker === picked || marker.tick === this.moving?.tick)
+      g.save()
+      g.beginPath()
+      g.roundRect(left, 0, width, STRIP - 4, 4)
+      g.fillStyle = isPicked ? COLORS.text : COLORS.marker
+      g.fill()
+      g.clip()
+      g.fillStyle = isPicked ? COLORS.well : COLORS.text
+      g.fillText(marker.name || 'Unnamed', left + 8, (STRIP - 4) / 2 + 1)
+      g.restore()
+    })
+  }
 
   // ---------- editing ----------
 
@@ -593,7 +678,7 @@ export class Timeline {
     g.clip()
 
     g.fillStyle = COLORS.well
-    g.fillRect(LABELS, RULER, this.laneWidth, WAVE)
+    g.fillRect(LABELS, this.ruler, this.laneWidth, WAVE)
     lanes.forEach((_, i) => g.fillRect(LABELS, this.row(i).top, this.laneWidth, this.row(i).height - GAP))
 
     const zero = this.toX(0)
@@ -601,11 +686,12 @@ export class Timeline {
       g.fillStyle = COLORS.panel
       g.fillRect(LABELS, this.lanesTop, zero - LABELS, height)
       g.fillStyle = COLORS.leadIn
-      g.fillRect(LABELS, RULER, zero - LABELS, WAVE)
+      g.fillRect(LABELS, this.ruler, zero - LABELS, WAVE)
     }
 
     this.drawGrid(from, to)
     this.drawRuler(from, to)
+    this.drawMarkers()
     this.drawWave(from, to)
     lanes.forEach((lane, i) => {
       const { top, height } = this.levels(i)
@@ -655,21 +741,21 @@ export class Timeline {
 
     if (zero >= LABELS) {
       g.fillStyle = COLORS.accent
-      g.fillRect(Math.round(zero) - 1, RULER, 2, height - RULER)
+      g.fillRect(Math.round(zero) - 1, this.ruler, 2, height - this.ruler)
     }
     const x = this.toX(position)
     g.fillStyle = pass ? COLORS.record : '#fff'
-    g.fillRect(x - 1, RULER - 4, 2, height)
+    g.fillRect(x - 1, this.ruler - 4, 2, height)
     g.beginPath()
-    g.moveTo(x - 7, RULER - 12)
-    g.lineTo(x + 7, RULER - 12)
-    g.lineTo(x, RULER - 1)
+    g.moveTo(x - 7, this.ruler - 12)
+    g.lineTo(x + 7, this.ruler - 12)
+    g.lineTo(x, this.ruler - 1)
     g.fill()
     g.restore()
 
     g.font = FONT
     g.fillStyle = model.liningUp ? COLORS.accent : COLORS.dim
-    g.fillText(model.liningUp && model.peaks ? 'mp3 ↔ drag' : 'mp3', 0, RULER + WAVE / 2)
+    g.fillText(model.liningUp && model.peaks ? 'mp3 ↔ drag' : 'mp3', 0, this.ruler + WAVE / 2)
     lights.forEach((light, i) => {
       const { top, height } = this.row(i)
       const middle = top + (height - GAP) / 2
@@ -702,7 +788,7 @@ export class Timeline {
       if (step * this.zoomLevel < minGap) return
       g.fillStyle = color
       for (let n = Math.max(0, Math.ceil(from / step)); n * step <= to; n++) {
-        g.fillRect(Math.round(this.toX(n * step)), RULER, 1, this.height - RULER)
+        g.fillRect(Math.round(this.toX(n * step)), this.ruler, 1, this.height - this.ruler)
       }
     }
     lines(this.model.gridTicks, COLORS.grid, 6)
@@ -716,14 +802,14 @@ export class Timeline {
     g.font = FONT
     g.fillStyle = COLORS.dim
     for (let n = Math.ceil(from / step); n * step < to; n++) {
-      g.fillText(formatTime(n * step, decimals), this.toX(n * step) + 3, RULER / 2)
+      g.fillText(formatTime(n * step, decimals), this.toX(n * step) + 3, this.ruler - RULER / 2)
     }
   }
 
   private drawWave(from: number, to: number) {
     const { g } = this
     const { peaks, mp3Offset, mp3Duration, liningUp } = this.model
-    const middle = RULER + WAVE / 2
+    const middle = this.ruler + WAVE / 2
     if (!peaks) {
       g.font = FONT
       g.fillStyle = COLORS.dim
@@ -930,6 +1016,22 @@ export class Timeline {
       g.globalAlpha = 1
       const toX = (tick: number) => ((tickToSec(tick, model.tempoUs) - start) / length) * width
       for (const f of lane.flashes) g.fillRect(toX(f.start), y, Math.max(1, toX(f.end) - toX(f.start)), rows - 1)
+    })
+    g.font = '500 12px Barlow, system-ui, sans-serif'
+    g.textBaseline = 'middle'
+    const markers = model.show?.markers ?? []
+    const markerX = (m: Marker) => ((tickToSec(m.tick, model.tempoUs) - start) / length) * width
+    markers.forEach((marker, i) => {
+      const x = markerX(marker)
+      const space = (i + 1 < markers.length ? markerX(markers[i + 1]) : width) - x - 2
+      g.fillStyle = '#ffffff99'
+      g.fillRect(Math.round(x), 0, 1, height)
+      const w = g.measureText(marker.name).width + 8
+      if (!marker.name || w > space) return
+      g.fillStyle = '#16171ad9'
+      g.fillRect(Math.round(x) + 1, 0, w, 16)
+      g.fillStyle = COLORS.text
+      g.fillText(marker.name, x + 5, 8.5)
     })
   }
 }

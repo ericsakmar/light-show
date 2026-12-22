@@ -1,7 +1,7 @@
 import type { Show } from './show'
 
 /** The parts of a show that undo covers. The name, tempo, line-up and light settings stay put. */
-type Lighting = Pick<Show, 'flashes' | 'fades' | 'endTick'>
+type Lighting = Pick<Show, 'flashes' | 'fades' | 'markers' | 'endTick'>
 
 interface Step {
   /** What was done, such as “recording pass”. */
@@ -17,7 +17,7 @@ export interface History {
 export const NO_HISTORY: History = { past: [], future: [] }
 const LIMIT = 100
 
-const lightingOf = ({ flashes, fades, endTick }: Show): Lighting => ({ flashes, fades, endTick })
+const lightingOf = ({ flashes, fades, markers, endTick }: Show): Lighting => ({ flashes, fades, markers, endTick })
 
 /** Call with the show as it was before the change. */
 export function remember(history: History, before: Show, label: string): History {

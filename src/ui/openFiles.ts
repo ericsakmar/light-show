@@ -48,7 +48,7 @@ export async function openFiles(
     const opened = importShow(data, withoutExtension(showFile.name), lights)
     // An mp3 added before any lights belongs with this file. Otherwise it's from the last show.
     if (track && show && show.flashes.length + show.fades.length === 0) {
-      show = { ...opened.show, mp3Name: show.mp3Name, mp3Offset: show.mp3Offset }
+      show = { ...opened.show, mp3Name: show.mp3Name, mp3Offset: show.mp3Offset, markers: show.markers }
     } else {
       show = opened.show
       track = null

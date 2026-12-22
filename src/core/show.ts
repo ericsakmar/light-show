@@ -33,6 +33,12 @@ export interface Fade {
   raw?: FadePoint[]
 }
 
+/** The start of a part of the song, such as a verse. Kept in the project, and never in the MIDI file. */
+export interface Marker {
+  tick: number
+  name: string
+}
+
 /** A MIDI event the app doesn't use, kept so that it can be saved again. */
 export interface OtherEvent {
   tick: number
@@ -51,6 +57,8 @@ export interface Show {
   lights: LightSettings[]
   flashes: Flash[]
   fades: Fade[]
+  /** In time order, with no two on the same tick. */
+  markers: Marker[]
   other: OtherEvent[]
   endTick: number
 }
@@ -97,6 +105,7 @@ export function emptyShow(name: string, lights = DEFAULT_LIGHTS, bpm = 120): Sho
     lights,
     flashes: [],
     fades: [],
+    markers: [],
     other: [
       trackNameEvent(name, 0),
       // The app has no bars, but the original rig's files all say 4/4, so new ones do too.

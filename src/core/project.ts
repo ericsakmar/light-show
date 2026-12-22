@@ -1,5 +1,5 @@
 import { checkLights, fillLights } from './lightSettings'
-import type { FadePoint, LightSettings, Show } from './show'
+import type { FadePoint, LightSettings, Marker, Show } from './show'
 
 const APP = 'light-show-editor'
 const VERSION = 1
@@ -76,6 +76,8 @@ function readShow(s: any): Show {
       points: readPoints(f.points),
       ...(f.raw ? { raw: readPoints(f.raw) } : {}),
     })),
+    // Projects from before there were markers don't have any.
+    markers: readMarkers(s.markers ?? []),
     other: list(s.other).map((e) => ({
       tick: int(e.tick),
       track: int(e.track, 0, 1) as 0 | 1,
@@ -83,6 +85,14 @@ function readShow(s: any): Show {
     })),
     endTick: int(s.endTick),
   }
+}
+
+function readMarkers(value: unknown): Marker[] {
+  let last = -1
+  return list(value).map(({ tick, name }) => {
+    must(typeof name === 'string')
+    return { tick: (last = int(tick, last + 1)), name }
+  })
 }
 
 function readPoints(value: unknown): FadePoint[] {

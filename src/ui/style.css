@@ -302,9 +302,27 @@ header .file {
   border-radius: 4px;
   cursor: pointer;
 }
-.timeline {
+.timeline-area {
+  position: relative;
   flex: 1;
   min-height: 206px;
+}
+.timeline {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.add-marker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 14px;
+}
+.marker-name {
+  width: 170px;
 }
 .status {
   display: flex;
